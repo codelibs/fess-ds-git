@@ -64,6 +64,10 @@ import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.eclipse.jgit.transport.FetchResult;
 import org.eclipse.jgit.transport.RefSpec;
+import org.codelibs.fess.app.service.FailureUrlService;
+import org.codelibs.fess.crawler.exception.CrawlingAccessException;
+import org.codelibs.fess.opensearch.config.exentity.CrawlingConfig;
+import org.codelibs.fess.opensearch.config.exentity.FailureUrl;
 
 public class GitDataStoreTest extends UnitDsTestCase {
 
@@ -1602,6 +1606,101 @@ public class GitDataStoreTest extends UnitDsTestCase {
         assertFalse(resultMap.values().stream().anyMatch(v -> "s3cr3t-token".equals(v)));
     }
 
+    @Test
+    public void test_processFile_logsTheFailureUrlOfAFailedFileAndNoneOfItsValues() throws Exception {
+        for (final RuntimeException failure : new RuntimeException[] { new IllegalStateException("rejected"),
+                new CrawlingAccessException("not accessible") }) {
+            final List<String> failureUrls = new ArrayList<>();
+            registerFailureUrlRecorder(failureUrls, new ArrayList<>());
+            final Map<String, Object> defaultDataMap = new HashMap<>();
+            defaultDataMap.put("content", "SECRET-MARKER");
+
+            final List<LogEvent> warnings = runProcessFileFailing("https://github.com/codelibs/fess.git", failure, defaultDataMap);
+
+            assertEquals(1, failureUrls.size());
+            assertEquals("https://github.com/codelibs/fess.git:a.txt", failureUrls.get(0));
+            assertEquals(1, warnings.size());
+            assertEquals("Crawling Access Exception at : https://github.com/codelibs/fess.git:a.txt",
+                    warnings.get(0).getMessage().getFormattedMessage());
+            assertTrue(warnings.get(0).getThrown() == failure);
+        }
+    }
+
+    @Test
+    public void test_processFile_storesNoFailureUrlForARecordedRejection() throws Exception {
+        // the message needs a redaction, so the copy that is logged and stored is no longer this exception
+        final String message = "failed to parse [ftp://appuser@files.example.com/a]";
+        for (final boolean recorded : new boolean[] { true, false }) {
+            final List<String> failureUrls = new ArrayList<>();
+            final List<Throwable> throwables = new ArrayList<>();
+            registerFailureUrlRecorder(failureUrls, throwables);
+
+            final List<LogEvent> warnings = runProcessFileFailing("https://github.com/codelibs/fess.git",
+                    new RejectionException(message, recorded), new HashMap<>());
+
+            assertEquals(recorded ? 0 : 1, failureUrls.size());
+            assertEquals(1, warnings.size());
+            assertFalse(warnings.get(0).getThrown().getMessage().contains("appuser"));
+            assertFalse(throwables.stream().anyMatch(t -> t.getMessage().contains("appuser")));
+        }
+    }
+
+    /** Stands in for the exception of fess that tells whether the failure URLs of rejected documents are stored. */
+    public static class RejectionException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        private final boolean recorded;
+
+        public RejectionException(final String message, final boolean recorded) {
+            super(message);
+            this.recorded = recorded;
+        }
+
+        public boolean isRecorded() {
+            return recorded;
+        }
+    }
+
+    /** Registers a FailureUrlService that only remembers the URLs and throwables it is asked to store. */
+    private void registerFailureUrlRecorder(final List<String> urls, final List<Throwable> throwables) {
+        ComponentUtil.register(new FailureUrlService() {
+            @Override
+            public FailureUrl store(final CrawlingConfig crawlingConfig, final String errorName, final String url, final Throwable e) {
+                urls.add(url);
+                throwables.add(e);
+                return null;
+            }
+        }, FailureUrlService.class.getCanonicalName());
+    }
+
+    /** Drives processFile with a callback that throws the failure, and returns the warnings the data store logged. */
+    private List<LogEvent> runProcessFileFailing(final String uri, final RuntimeException failure, final Map<String, Object> defaultDataMap)
+            throws Exception {
+        final List<LogEvent> events = new ArrayList<>();
+        final AbstractAppender appender = new AbstractAppender("warnCapture", null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(final LogEvent event) {
+                if (event.getLevel().isMoreSpecificThan(Level.WARN)) {
+                    events.add(event.toImmutable());
+                }
+            }
+        };
+        appender.start();
+        final org.apache.logging.log4j.core.Logger coreLogger =
+                (org.apache.logging.log4j.core.Logger) org.apache.logging.log4j.LogManager.getLogger(GitDataStore.class);
+        final Level originalLevel = coreLogger.getLevel();
+        coreLogger.addAppender(appender);
+        coreLogger.setLevel(Level.WARN);
+        try {
+            runProcessFile(uri, new DataStoreParams(), new AtomicReference<>(), defaultDataMap, failure);
+        } finally {
+            coreLogger.setLevel(originalLevel);
+            coreLogger.removeAppender(appender);
+            appender.stop();
+        }
+        return events;
+    }
+
     /**
      * Drives {@link GitDataStore#processFile} against a fresh single-file local repository, capturing the
      * {@code resultMap} handed to {@code convertValue}. The credential-bearing {@code uri} is deliberately
@@ -1612,6 +1711,12 @@ public class GitDataStoreTest extends UnitDsTestCase {
      */
     private Map<String, Object> runProcessFileCapturingResultMap(final String uri, final DataStoreParams paramMap,
             final AtomicReference<Map<String, Object>> capturedResultMap) throws Exception {
+        return runProcessFile(uri, paramMap, capturedResultMap, new HashMap<>(), null);
+    }
+
+    private Map<String, Object> runProcessFile(final String uri, final DataStoreParams paramMap,
+            final AtomicReference<Map<String, Object>> capturedResultMap, final Map<String, Object> defaultDataMap,
+            final RuntimeException storeFailure) throws Exception {
         // The real processFile pipeline uses CrawlerStatsHelper (which in turn uses SystemHelper); register
         // initialized instances so it can run inside this unit-test container.
         ComponentUtil.register(new SystemHelper(), "systemHelper");
@@ -1665,7 +1770,9 @@ public class GitDataStoreTest extends UnitDsTestCase {
             final IndexUpdateCallback callback = new IndexUpdateCallback() {
                 @Override
                 public void store(final DataStoreParams paramMap, final Map<String, Object> dataMap) {
-                    // no-op
+                    if (storeFailure != null) {
+                        throw storeFailure;
+                    }
                 }
 
                 @Override
@@ -1687,7 +1794,7 @@ public class GitDataStoreTest extends UnitDsTestCase {
             final Map<String, String> scriptMap = new HashMap<>();
             scriptMap.put("url", "url"); // one entry so convertValue is invoked with the resultMap
 
-            dataStore.processFile(null, callback, paramMap, scriptMap, new HashMap<>(), configMap);
+            dataStore.processFile(null, callback, paramMap, scriptMap, defaultDataMap, configMap);
             return configMap;
         }
     }

@@ -996,6 +996,22 @@ public class GitDataStore extends AbstractDataStore {
     }
 
     /**
+     * Returns whether fess has already stored a failure URL for each document of a rejected bulk request. The exception
+     * of such a request says so with {@code isRecorded()}, and fess then stores nothing else for it. The method is
+     * looked up by name, so that builds of fess whose exceptions do not have it can still be used.
+     *
+     * @param t The exception as it was thrown.
+     * @return true if no failure URL is to be stored for it.
+     */
+    private boolean isRecordedRejection(final Throwable t) {
+        try {
+            return Boolean.TRUE.equals(t.getClass().getMethod("isRecorded").invoke(t));
+        } catch (final ReflectiveOperationException e) {
+            return false;
+        }
+    }
+
+    /**
      * Returns the file name from the given path.
      *
      * @param path The path.
@@ -1137,7 +1153,7 @@ public class GitDataStore extends AbstractDataStore {
             // chain before it is logged or persisted. The original objects are still used below for the
             // instanceof/errorName checks, which only read class names (never sensitive).
             final Throwable redactedException = redactCredentialsInChain(e);
-            logger.warn("Crawling Access Exception at : {}", dataMap, redactedException);
+            logger.warn("Crawling Access Exception at : {}:{}", redactUrl(uri), path, redactedException);
 
             Throwable target = e;
             if (target instanceof MultipleCrawlingAccessException) {
@@ -1170,10 +1186,13 @@ public class GitDataStore extends AbstractDataStore {
         } catch (final Throwable t) {
             // Scrub any credential-bearing Git URL out of the message chain before logging/persisting it.
             final Throwable redactedThrowable = redactCredentialsInChain(t);
-            logger.warn("Crawling Access Exception at : {}", dataMap, redactedThrowable);
-            final String url = redactUrl(uri) + ":" + path;
-            final FailureUrlService failureUrlService = ComponentUtil.getComponent(FailureUrlService.class);
-            failureUrlService.store(dataConfig, t.getClass().getCanonicalName(), url, redactedThrowable);
+            logger.warn("Crawling Access Exception at : {}:{}", redactUrl(uri), path, redactedThrowable);
+            // asked of the original: the redacted copy no longer says that nothing more is to be stored
+            if (!isRecordedRejection(t)) {
+                final String url = redactUrl(uri) + ":" + path;
+                final FailureUrlService failureUrlService = ComponentUtil.getComponent(FailureUrlService.class);
+                failureUrlService.store(dataConfig, t.getClass().getCanonicalName(), url, redactedThrowable);
+            }
 
             final long readInterval = (Long) configMap.get(READ_INTERVAL);
             if (readInterval > 0) {
