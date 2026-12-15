@@ -44,6 +44,7 @@ import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.apache.logging.log4j.core.config.Property;
 import org.apache.logging.log4j.core.layout.PatternLayout;
 import org.codelibs.fess.crawler.entity.ExtractData;
+import org.codelibs.fess.crawler.exception.ExtractException;
 import org.codelibs.fess.crawler.extractor.Extractor;
 import org.codelibs.fess.crawler.filter.UrlFilter;
 import org.codelibs.fess.ds.callback.IndexUpdateCallback;
@@ -1607,6 +1608,21 @@ public class GitDataStoreTest extends UnitDsTestCase {
     }
 
     @Test
+    public void test_processFile_keepsAFileWhoseTextCannotBeExtracted() throws Exception {
+        final AtomicReference<Map<String, Object>> capturedResultMap = new AtomicReference<>();
+
+        runProcessFile("https://github.com/codelibs/fess.git", new DataStoreParams(), capturedResultMap, new HashMap<>(), null,
+                (in, params) -> {
+                    throw new ExtractException("broken file");
+                });
+
+        final Map<String, Object> resultMap = capturedResultMap.get();
+        assertNotNull(resultMap);
+        assertEquals("", resultMap.get("content"));
+        assertEquals("a.txt", resultMap.get("path"));
+    }
+
+    @Test
     public void test_processFile_logsTheFailureUrlOfAFailedFileAndNoneOfItsValues() throws Exception {
         for (final RuntimeException failure : new RuntimeException[] { new IllegalStateException("rejected"),
                 new CrawlingAccessException("not accessible") }) {
@@ -1717,6 +1733,13 @@ public class GitDataStoreTest extends UnitDsTestCase {
     private Map<String, Object> runProcessFile(final String uri, final DataStoreParams paramMap,
             final AtomicReference<Map<String, Object>> capturedResultMap, final Map<String, Object> defaultDataMap,
             final RuntimeException storeFailure) throws Exception {
+        return runProcessFile(uri, paramMap, capturedResultMap, defaultDataMap, storeFailure,
+                (in, params) -> new ExtractData("dummy content"));
+    }
+
+    private Map<String, Object> runProcessFile(final String uri, final DataStoreParams paramMap,
+            final AtomicReference<Map<String, Object>> capturedResultMap, final Map<String, Object> defaultDataMap,
+            final RuntimeException storeFailure, final Extractor fileExtractor) throws Exception {
         // The real processFile pipeline uses CrawlerStatsHelper (which in turn uses SystemHelper); register
         // initialized instances so it can run inside this unit-test container.
         ComponentUtil.register(new SystemHelper(), "systemHelper");
@@ -1757,7 +1780,7 @@ public class GitDataStoreTest extends UnitDsTestCase {
 
                 @Override
                 protected Extractor getExtractor(final String mimeType, final Map<String, Object> configMap) {
-                    return (in, params) -> new ExtractData("dummy content");
+                    return fileExtractor;
                 }
 
                 @Override

@@ -1093,10 +1093,12 @@ public class GitDataStore extends AbstractDataStore {
                         throw e;
                     }
                     if (logger.isDebugEnabled()) {
-                        logger.warn("Could not get a text from {}.", redactUrl(uri), e);
+                        logger.warn("Could not get a text from {}:{}.", redactUrl(uri), path, e);
                     } else {
-                        logger.warn("Could not get a text from {}. {}", redactUrl(uri), e.getMessage());
+                        logger.warn("Could not get a text from {}:{}. {}", redactUrl(uri), path, e.getMessage());
                     }
+                    // the file is still indexed, without content: a script which refers to "content" needs the name
+                    resultMap.put("content", StringUtil.EMPTY);
                 }
 
                 resultMap.put("url", getUrl(paramMap, path));
