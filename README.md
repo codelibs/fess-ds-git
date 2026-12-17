@@ -21,10 +21,6 @@ manually:
 
 ## Getting Started
 
-### Installation
-
-See [Plugin](https://fess.codelibs.org/13.3/admin/plugin-guide.html) page.
-
 ### Sample DataStore Setting
 
 Parameter:
