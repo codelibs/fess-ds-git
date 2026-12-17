@@ -6,9 +6,18 @@ Git Data Store for Fess
 
 Git Data Store is an extension for Fess Data Store Crawling.
 
-## Download
+## Installation
 
-See [Maven Repository](https://repo1.maven.org/maven2/org/codelibs/fess/fess-ds-git/).
+Install it from the Fess admin UI, under System > Plugin, or place the jar
+manually:
+
+1. Download `fess-ds-git-X.X.X.jar` from the
+   [CodeLibs repository](https://maven.codelibs.org/release/org/codelibs/fess/fess-ds-git/)
+   (15.7.0 and earlier are on
+   [Maven Central](https://repo1.maven.org/maven2/org/codelibs/fess/fess-ds-git/)).
+2. Copy it to `$FESS_HOME/app/WEB-INF/plugin` (`/usr/share/fess/app/WEB-INF/plugin`
+   for a package install).
+3. Restart Fess.
 
 ## Getting Started
 
@@ -85,4 +94,3 @@ Caveats:
   backup scripts, etc.) might also operate on concurrently: once the lock is held, cleanup deletes any
   `*.lock` file found under `.git`, regardless of who created it.
 - Windows file-lock and file-deletion semantics for this feature have not been specifically verified.
-
