@@ -35,6 +35,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -167,6 +168,15 @@ public class GitDataStore extends AbstractDataStore {
      */
     protected static final String DELETE_OLD_DOCS = "delete_old_docs";
 
+    /** Key of the holder through which {@code storeData()} reports a completed full index to {@code store()}. */
+    protected static final String FULL_INDEX = "git.full_index";
+
+    /**
+     * Suffix of the persisted source ref. It changes when the indexed documents have to be written again: a
+     * source ref recorded with another suffix does not match, which makes the next run a full index.
+     */
+    protected static final String INDEX_FORMAT = "#2";
+
     /** File name of the advisory lock marker placed next to a persistent {@code repository_path}. */
     protected static final String LOCK_FILE_NAME = ".fess-ds-git.lock";
 
@@ -193,9 +203,33 @@ public class GitDataStore extends AbstractDataStore {
         return this.getClass().getSimpleName();
     }
 
+    /**
+     * Runs the crawl and lets Fess sweep the documents of older sessions only after a run that indexed the
+     * whole tree. A run that processed a diff did not touch the unchanged files, and a failed run did not
+     * reach all of them, so the sweep would delete documents that still exist in the repository.
+     */
+    @Override
+    public void store(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams initParamMap) {
+        // storeData() receives a shallow copy of initParamMap, so it shares this holder
+        final AtomicBoolean fullIndex = new AtomicBoolean();
+        initParamMap.put(FULL_INDEX, fullIndex);
+        try {
+            super.store(dataConfig, callback, initParamMap);
+        } finally {
+            if (!fullIndex.get()) {
+                initParamMap.put(DELETE_OLD_DOCS, Constants.FALSE);
+            }
+        }
+    }
+
     @Override
     protected void storeData(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams paramMap,
             final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap) {
+        // a later diff never writes an unchanged file again, so no document may carry an expiration date
+        if (defaultDataMap != null) {
+            defaultDataMap.remove(ComponentUtil.getFessConfig().getIndexFieldExpires());
+        }
+
         final String uri = paramMap.getAsString(URI);
         if (StringUtil.isBlank(uri)) {
             throw new DataStoreException("uri is required.");
@@ -215,18 +249,6 @@ public class GitDataStore extends AbstractDataStore {
 
         if (StringUtil.isBlank(baseUrl)) {
             logger.warn("base_url is blank: indexed document URLs will be empty and delete/rename tracking will be skipped.");
-        }
-
-        // A persistent repository_path exists to preserve state across runs, but the fail-fast checks this
-        // plugin adds (unresolvable commit_id, lock contention, etc.) only stop ITS OWN per-file deletes:
-        // Fess's crawling infrastructure still runs deleteOldDocs() after every crawl attempt -- success OR
-        // failure -- unless delete_old_docs=false. So a failed/aborted run would otherwise prune every
-        // previously-indexed document of this DataConfig. Warn so the "required, not just safer" constraint is
-        // visible at runtime, not just in the README.
-        if (StringUtil.isNotBlank(repositoryPath) && !Constants.FALSE.equals(paramMap.getAsString(DELETE_OLD_DOCS))) {
-            logger.warn("repository_path is set but delete_old_docs is not 'false': a failed or aborted crawl will let Fess "
-                    + "prune all previously-indexed documents for this DataConfig. Set delete_old_docs=false to keep the "
-                    + "existing index intact across failed/aborted runs.");
         }
 
         // getUrlFilter()/logger.info() only depend on paramMap/uri (not on configMap/the lock below), so they
@@ -299,13 +321,14 @@ public class GitDataStore extends AbstractDataStore {
                     logger.debug("Checked out {}", ref != null ? ref.getName() : resolvedCommitId);
                 }
             }
-            final String currentSourceRef = redactUrl(uri) + "#" + resolvedCommitId;
+            final String currentSourceRef = redactUrl(uri) + "#" + resolvedCommitId + INDEX_FORMAT;
             final ObjectId fromCommitId;
             if (StringUtil.isNotBlank(prevCommit) && isSameSource(prevSourceRef, currentSourceRef)) {
                 fromCommitId = repository.resolve(prevCommit);
             } else {
                 if (StringUtil.isNotBlank(prevCommit) && StringUtil.isNotBlank(prevSourceRef)) {
-                    logger.info("Source configuration changed ('{}' -> '{}'); performing a full reindex instead of an incremental diff.",
+                    logger.info(
+                            "Source configuration or index format changed ('{}' -> '{}'); performing a full reindex instead of an incremental diff.",
                             prevSourceRef, currentSourceRef);
                 }
                 fromCommitId = null;
@@ -351,6 +374,9 @@ public class GitDataStore extends AbstractDataStore {
             }
             if (dataConfig != null) {
                 updateDataConfig(dataConfig, currentSourceRef, toCommitId);
+            }
+            if (fromCommitId == null && paramMap.asMap().get(FULL_INDEX) instanceof final AtomicBoolean fullIndex) {
+                fullIndex.set(true);
             }
         } catch (final Exception e) {
             // Redact both the DataStoreException's own top-level message AND the wrapped cause chain: JGit's
