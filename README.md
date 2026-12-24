@@ -30,17 +30,6 @@ uri=https://github.com/codelibs/fess-ds-git.git
 base_url=https://github.com/codelibs/fess/blob/main/
 extractors=text/.*:textExtractor,application/xml:textExtractor,application/javascript:textExtractor,
 prev_commit_id=
-# delete_old_docs is a framework-level parameter handled by Fess's crawling infrastructure (DataIndexHelper),
-# not specific to this plugin. When it is not "false", documents from a previous crawl of this DataConfig
-# that were not re-indexed in the current session are deleted after the crawl finishes -- this is what
-# prunes files removed/renamed upstream. Setting it to "false" disables that cleanup, which is safer while
-# testing a new configuration (or, e.g., during a fail-fast error triggered by the new fetch/checkout
-# error paths in this plugin) since a failed/aborted run will not wipe out the previously-indexed documents.
-# Note: this plugin's fail-fast checks only stop ITS OWN per-file deletes; Fess's crawling infrastructure
-# runs deleteOldDocs() unconditionally after every crawl attempt (success or failure) unless this is
-# "false", so "false" is required, not just safer, for a failed/aborted run to leave previously-indexed
-# documents intact.
-delete_old_docs=false
 ```
 
 Script:
@@ -64,6 +53,22 @@ from the script-evaluation context, so they cannot be referenced from the `Scrip
 `digest=username` will evaluate to `null`). This is a security fix -- previously they were available to
 custom scripts and could be inadvertently indexed. Scripts that relied on `username`/`password` fields need
 to be updated to no longer reference them.
+
+### Incremental Crawling and Removed Files
+
+The first run indexes the whole tree. Later runs index only the difference from `prev_commit_id`, which the
+plugin records after each run, and delete the documents of removed and renamed files (this needs `base_url`).
+Because unchanged files are not written again, the documents of this plugin have no expiration date:
+
+- They are not removed by "Delete old documents". To remove all documents of a configuration, delete them
+  in the administration screen.
+- Fess removes the documents of older runs only after a run that indexed the whole tree, for example after
+  `uri` or `commit_id` changed. A failed or incremental run removes nothing but the deleted and renamed files.
+- A change to the permissions, labels or virtual hosts of the configuration does not reach unchanged files:
+  clear `prev_commit_id` to index the whole tree again.
+- After an upgrade from 15.10 or earlier, the next run indexes the whole tree once. A configuration with
+  `prev_commit_id` but without `prev_source_ref` (last run on 15.7 or earlier, or set by hand) is not
+  detected: clear `prev_commit_id` once.
 
 ### Persistent Repository (`repository_path`)
 

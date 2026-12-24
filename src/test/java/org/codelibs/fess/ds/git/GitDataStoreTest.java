@@ -28,6 +28,7 @@ import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,6 +52,7 @@ import org.codelibs.fess.ds.callback.IndexUpdateCallback;
 import org.codelibs.fess.entity.DataStoreParams;
 import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.helper.CrawlerStatsHelper;
+import org.codelibs.fess.helper.CrawlingInfoHelper;
 import org.codelibs.fess.helper.SystemHelper;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.util.ComponentUtil;
@@ -572,6 +574,91 @@ public class GitDataStoreTest extends UnitDsTestCase {
         assertTrue(sentinel.exists());
     }
 
+    // Unchanged files are never processed again by a later diff, so no run may give a document an expiration date,
+    // and the stale document sweep may only follow a run that indexed the whole tree.
+    @Test
+    public void test_store_fullIndexHasNoExpiresAndKeepsTheSweep() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<Map<String, Object>> defaults = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+
+        runStore("uri=" + repo[0], params, defaults);
+
+        assertEquals("every file is indexed", 2, defaults.size());
+        assertFalse("documents must not expire", defaults.get(0).containsKey(ComponentUtil.getFessConfig().getIndexFieldExpires()));
+        assertNull("the sweep setting is left alone", params.getAsString("delete_old_docs"));
+    }
+
+    @Test
+    public void test_store_diffRunDisablesTheSweep() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<Map<String, Object>> defaults = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+
+        runStore("uri=" + repo[0] + "\ndelete_old_docs=true\nprev_commit_id=" + repo[1], params, defaults);
+
+        assertEquals("only the added file is indexed", 1, defaults.size());
+        assertEquals("false", params.getAsString("delete_old_docs"));
+    }
+
+    @Test
+    public void test_store_failedRunDisablesTheSweep() throws Exception {
+        final DataStoreParams params = new DataStoreParams();
+
+        try {
+            runStore("uri=/nonexistent/fess-ds-git", params, new ArrayList<>());
+            fail("an unreachable repository must fail the crawl");
+        } catch (final DataStoreException e) {
+            // expected
+        }
+
+        assertEquals("false", params.getAsString("delete_old_docs"));
+    }
+
+    // A source ref recorded before the index format changed belongs to documents that still expire.
+    @Test
+    public void test_store_reindexesOnceAfterAnUpgrade() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<Map<String, Object>> defaults = new ArrayList<>();
+
+        runStore("uri=" + repo[0] + "\nprev_commit_id=" + repo[1] + "\nprev_source_ref=" + repo[0] + "#refs/heads/main",
+                new DataStoreParams(), defaults);
+
+        assertEquals("every file is indexed again", 2, defaults.size());
+    }
+
+    private void runStore(final String handlerParameter, final DataStoreParams params, final List<Map<String, Object>> defaults) {
+        ComponentUtil.register(new CrawlingInfoHelper() {
+            @Override
+            public Date getDocumentExpires(final CrawlingConfig config) {
+                return new Date(System.currentTimeMillis() + 86400000L);
+            }
+        }, "crawlingInfoHelper");
+        ComponentUtil.register(new SystemHelper(), "systemHelper");
+        final DataConfig dataConfig = new DataConfig();
+        dataConfig.setHandlerParameter(handlerParameter);
+        dataConfig.setHandlerScript("url=url");
+        dataConfig.setBoost(1.0f);
+
+        new GitDataStore() {
+            @Override
+            protected UrlFilter getUrlFilter(final DataStoreParams paramMap) {
+                return new MockUrlFilter();
+            }
+
+            @Override
+            protected void processFile(final DataConfig config, final IndexUpdateCallback callback, final DataStoreParams paramMap,
+                    final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap, final Map<String, Object> configMap) {
+                defaults.add(defaultDataMap);
+            }
+
+            @Override
+            protected void updateDataConfig(final DataConfig config, final String sourceRef, final ObjectId toCommitId) {
+                // no-op: there is no config index in this test
+            }
+        }.store(dataConfig, null, params);
+    }
+
     // Fix #4: an unchanged uri/branch (prev_source_ref matches) keeps using prev_commit_id for an incremental diff.
     @Test
     public void test_storeData_incrementalWhenSourceUnchanged() throws Exception {
@@ -582,7 +669,7 @@ public class GitDataStoreTest extends UnitDsTestCase {
         final DataStoreParams params = new DataStoreParams();
         params.put("uri", remotePath);
         params.put("prev_commit_id", firstCommit);
-        params.put("prev_source_ref", remotePath + "#refs/heads/main");
+        params.put("prev_source_ref", remotePath + "#refs/heads/main" + GitDataStore.INDEX_FORMAT);
         final List<String> urlList = new ArrayList<>();
         newCollectingDataStore(urlList).storeData(null, null, params, null, null);
 
@@ -656,7 +743,7 @@ public class GitDataStoreTest extends UnitDsTestCase {
         };
         dataStore.storeData(new DataConfig(), null, params, null, null);
 
-        assertEquals(remotePath + "#refs/heads/main", capturedSourceRef.get());
+        assertEquals(remotePath + "#refs/heads/main" + GitDataStore.INDEX_FORMAT, capturedSourceRef.get());
         assertNotNull(capturedCommitId.get());
     }
 
