@@ -64,6 +64,8 @@ Because unchanged files are not written again, the documents of this plugin have
   in the administration screen.
 - Fess removes the documents of older runs only after a run that indexed the whole tree, for example after
   `uri` or `commit_id` changed. A failed or incremental run removes nothing but the deleted and renamed files.
+- A change to the permissions, labels or virtual hosts of the configuration does not reach unchanged files:
+  clear `prev_commit_id` to index the whole tree again.
 - After an upgrade from 15.10 or earlier, the next run indexes the whole tree once. A configuration with
   `prev_commit_id` but without `prev_source_ref` (last run on 15.7 or earlier, or set by hand) is not
   detected: clear `prev_commit_id` once.
