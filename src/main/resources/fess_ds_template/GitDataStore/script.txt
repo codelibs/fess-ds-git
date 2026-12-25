@@ -1,0 +1,6 @@
+url=url
+title=name
+content=content
+content_length=contentLength
+last_modified=timestamp
+mimetype=mimetype
