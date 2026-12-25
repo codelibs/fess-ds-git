@@ -27,7 +27,7 @@ Parameter:
 
 ```
 uri=https://github.com/codelibs/fess-ds-git.git
-base_url=https://github.com/codelibs/fess/blob/main/
+base_url=https://github.com/codelibs/fess-ds-git/blob/main/
 extractors=text/.*:textExtractor,application/xml:textExtractor,application/javascript:textExtractor,
 prev_commit_id=
 ```
