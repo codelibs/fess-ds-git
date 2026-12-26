@@ -55,6 +55,7 @@ import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.helper.CrawlerStatsHelper;
 import org.codelibs.fess.helper.CrawlingInfoHelper;
 import org.codelibs.fess.helper.SystemHelper;
+import org.codelibs.fess.opensearch.client.BulkRejectedException;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.util.ComponentUtil;
 import org.codelibs.fess.ds.git.UnitDsTestCase;
@@ -666,6 +667,123 @@ public class GitDataStoreTest extends UnitDsTestCase {
         assertEquals("false", params.getAsString("delete_old_docs"));
     }
 
+    // The last bulk request is sent by commit(), so prev_commit_id may only move forward once that has succeeded.
+    @Test
+    public void test_storeData_commitsBeforeSavingCursor() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<String> calls = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+        params.put("uri", repo[0]);
+
+        newCursorDataStore(calls).storeData(new DataConfig(), newCommitCallback(calls, null), params, null, null);
+
+        assertEquals(List.of("commit", "save"), calls);
+    }
+
+    @Test
+    public void test_storeData_failedCommitSavesNoCursor() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<String> calls = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+        params.put("uri", repo[0]);
+        final AtomicBoolean fullIndex = new AtomicBoolean();
+        params.put(GitDataStore.FULL_INDEX, fullIndex);
+        final IllegalStateException failure = new IllegalStateException("bulk request failed");
+
+        try {
+            newCursorDataStore(calls).storeData(new DataConfig(), newCommitCallback(calls, failure), params, null, null);
+            fail("a failed commit must fail the crawl");
+        } catch (final DataStoreException e) {
+            assertEquals(failure, e.getCause());
+        }
+
+        assertEquals("prev_commit_id is not saved", List.of("commit"), calls);
+        assertFalse("stale documents must be kept", fullIndex.get());
+    }
+
+    // The same document would be rejected again by every run, so it must not hold prev_commit_id back.
+    @Test
+    public void test_storeData_rejectedDocumentDoesNotHoldCursor() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<String> calls = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+        params.put("uri", repo[0]);
+        final AtomicBoolean fullIndex = new AtomicBoolean();
+        params.put(GitDataStore.FULL_INDEX, fullIndex);
+
+        newCursorDataStore(calls).storeData(new DataConfig(),
+                newCommitCallback(calls, new BulkRejectedException("rejected", List.of(), false)), params, null, null);
+
+        assertEquals(List.of("commit", "save"), calls);
+        assertTrue("the whole tree was indexed", fullIndex.get());
+    }
+
+    // The search engine could not index documents which may be fine, so the next run has to send them again.
+    @Test
+    public void test_storeData_engineRejectionSavesNoCursor() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<String> calls = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+        params.put("uri", repo[0]);
+        final BulkRejectedException failure = new BulkRejectedException("rejected", List.of(), true);
+
+        try {
+            newCursorDataStore(calls).storeData(new DataConfig(), newCommitCallback(calls, failure), params, null, null);
+            fail("a failed request must fail the crawl");
+        } catch (final DataStoreException e) {
+            assertEquals(failure, e.getCause());
+        }
+
+        assertEquals("prev_commit_id is not saved", List.of("commit"), calls);
+    }
+
+    private GitDataStore newCursorDataStore(final List<String> calls) {
+        return new GitDataStore() {
+            @Override
+            protected UrlFilter getUrlFilter(final DataStoreParams paramMap) {
+                return new MockUrlFilter();
+            }
+
+            @Override
+            protected void processFile(final DataConfig config, final IndexUpdateCallback callback, final DataStoreParams paramMap,
+                    final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap, final Map<String, Object> configMap) {
+                // no-op: only the order of commit and save matters here
+            }
+
+            @Override
+            protected void updateDataConfig(final DataConfig config, final String sourceRef, final ObjectId toCommitId) {
+                calls.add("save");
+            }
+        };
+    }
+
+    private IndexUpdateCallback newCommitCallback(final List<String> calls, final RuntimeException failure) {
+        return new IndexUpdateCallback() {
+            @Override
+            public void store(final DataStoreParams paramMap, final Map<String, Object> dataMap) {
+                // no-op
+            }
+
+            @Override
+            public long getDocumentSize() {
+                return 0L;
+            }
+
+            @Override
+            public long getExecuteTime() {
+                return 0L;
+            }
+
+            @Override
+            public void commit() {
+                calls.add("commit");
+                if (failure != null) {
+                    throw failure;
+                }
+            }
+        };
+    }
+
     private void runStore(final String handlerParameter, final DataStoreParams params, final List<Map<String, Object>> defaults) {
         ComponentUtil.register(new CrawlingInfoHelper() {
             @Override
@@ -695,7 +813,7 @@ public class GitDataStoreTest extends UnitDsTestCase {
             protected void updateDataConfig(final DataConfig config, final String sourceRef, final ObjectId toCommitId) {
                 // no-op: there is no config index in this test
             }
-        }.store(dataConfig, null, params);
+        }.store(dataConfig, newCommitCallback(new ArrayList<>(), null), params);
     }
 
     // Fix #4: an unchanged uri/branch (prev_source_ref matches) keeps using prev_commit_id for an incremental diff.
@@ -780,7 +898,7 @@ public class GitDataStoreTest extends UnitDsTestCase {
                 capturedCommitId.set(toCommitId);
             }
         };
-        dataStore.storeData(new DataConfig(), null, params, null, null);
+        dataStore.storeData(new DataConfig(), newCommitCallback(new ArrayList<>(), null), params, null, null);
 
         assertEquals(remotePath + "#refs/heads/main" + GitDataStore.INDEX_FORMAT, capturedSourceRef.get());
         assertNotNull(capturedCommitId.get());
@@ -1227,7 +1345,7 @@ public class GitDataStoreTest extends UnitDsTestCase {
                 commitId.set(toCommitId);
             }
         };
-        firstRun.storeData(new DataConfig(), null, firstParams, null, null);
+        firstRun.storeData(new DataConfig(), newCommitCallback(new ArrayList<>(), null), firstParams, null, null);
         assertTrue(firstUrls.contains("a.txt"));
         assertNotNull(sourceRef.get());
         assertNotNull(commitId.get());

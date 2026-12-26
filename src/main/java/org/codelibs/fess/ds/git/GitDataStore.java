@@ -64,6 +64,7 @@ import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.helper.CrawlerStatsHelper;
 import org.codelibs.fess.helper.CrawlerStatsHelper.StatsAction;
 import org.codelibs.fess.helper.CrawlerStatsHelper.StatsKeyObject;
+import org.codelibs.fess.opensearch.client.BulkRejectedException;
 import org.codelibs.fess.opensearch.config.exbhv.DataConfigBhv;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.util.ComponentUtil;
@@ -381,6 +382,17 @@ public class GitDataStore extends AbstractDataStore {
                 return;
             }
             if (dataConfig != null) {
+                // the last documents are sent here: saving the commit id first would lose them if the request failed
+                try {
+                    callback.commit();
+                } catch (final BulkRejectedException e) {
+                    if (e.isEngineFailure()) {
+                        throw e;
+                    }
+                    // the same documents would be rejected by every run, so they must not hold the commit id back
+                    logger.warn("Some of the last documents were rejected and are not indexed, but {} is updated.", PREV_COMMIT_ID,
+                            redactCredentialsInChain(e));
+                }
                 updateDataConfig(dataConfig, currentSourceRef, toCommitId);
             }
             if (fromCommitId == null && paramMap.asMap().get(FULL_INDEX) instanceof final AtomicBoolean fullIndex) {
