@@ -381,6 +381,8 @@ public class GitDataStore extends AbstractDataStore {
                 return;
             }
             if (dataConfig != null) {
+                // the last documents are sent here: saving the commit id first would lose them if the request failed
+                callback.commit();
                 updateDataConfig(dataConfig, currentSourceRef, toCommitId);
             }
             if (fromCommitId == null && paramMap.asMap().get(FULL_INDEX) instanceof final AtomicBoolean fullIndex) {
