@@ -54,8 +54,10 @@ import org.codelibs.fess.entity.DataStoreParams;
 import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.helper.CrawlerStatsHelper;
 import org.codelibs.fess.helper.CrawlingInfoHelper;
+import org.codelibs.fess.helper.IndexingHelper;
 import org.codelibs.fess.helper.SystemHelper;
 import org.codelibs.fess.opensearch.client.BulkRejectedException;
+import org.codelibs.fess.opensearch.client.SearchEngineClient;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.util.ComponentUtil;
 import org.codelibs.fess.ds.git.UnitDsTestCase;
@@ -735,6 +737,52 @@ public class GitDataStoreTest extends UnitDsTestCase {
         }
 
         assertEquals("prev_commit_id is not saved", List.of("commit"), calls);
+    }
+
+    // A later diff no longer lists a removed file, so prev_commit_id may not move past a deletion that failed.
+    @Test
+    public void test_storeData_failedDeletionIsRetriedByTheNextRun() throws Exception {
+        final File dir = Files.createTempDirectory("fess-ds-git-src-").toFile();
+        tempDirs.add(dir);
+        final String firstCommit;
+        try (Git git = Git.init().setInitialBranch("main").setDirectory(dir).call()) {
+            firstCommit = addAndCommit(git, dir, Map.of("a.txt", "first"), "c1").name();
+            git.rm().addFilepattern("a.txt").call();
+            addAndCommit(git, dir, Map.of("b.txt", "second"), "c2");
+        }
+        final AtomicBoolean searchEngineDown = new AtomicBoolean(true);
+        final List<String> deleted = new ArrayList<>();
+        ComponentUtil.register(new SearchEngineClient(), "searchEngineClient");
+        ComponentUtil.register(new IndexingHelper() {
+            @Override
+            public long deleteDocumentByUrl(final SearchEngineClient searchEngineClient, final String url) {
+                if (searchEngineDown.get()) {
+                    throw new IllegalStateException("delete failed");
+                }
+                deleted.add(url);
+                return 1L;
+            }
+        }, "indexingHelper");
+        final List<String> failureUrls = new ArrayList<>();
+        final List<Throwable> failures = new ArrayList<>();
+        registerFailureUrlRecorder(failureUrls, failures);
+        final List<String> calls = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+        params.put("uri", dir.getAbsolutePath());
+        params.put("base_url", "https://example.com/blob/main/");
+        params.put("prev_commit_id", firstCommit);
+
+        newCursorDataStore(calls).storeData(new DataConfig(), newCommitCallback(calls, null), params, null, null);
+
+        assertFalse("prev_commit_id is not saved", calls.contains("save"));
+        assertEquals(List.of(dir.getAbsolutePath() + ":a.txt"), failureUrls);
+        assertEquals("delete failed", failures.get(0).getMessage());
+
+        searchEngineDown.set(false);
+        newCursorDataStore(calls).storeData(new DataConfig(), newCommitCallback(calls, null), params, null, null);
+
+        assertEquals(List.of("https://example.com/blob/main/a.txt"), deleted);
+        assertTrue("prev_commit_id is saved once the document is deleted", calls.contains("save"));
     }
 
     private GitDataStore newCursorDataStore(final List<String> calls) {

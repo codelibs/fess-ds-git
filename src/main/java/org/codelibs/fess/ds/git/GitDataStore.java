@@ -336,6 +336,7 @@ public class GitDataStore extends AbstractDataStore {
             }
             final ObjectId toCommitId = resolveToCommitId(repository, commitId, resolvedCommitId);
             configMap.put(CURRENT_COMMIT_ID, toCommitId);
+            final AtomicBoolean deletionFailed = new AtomicBoolean();
             try (DiffFormatter diffFormatter = new DiffFormatter(null)) {
                 diffFormatter.setRepository(repository);
                 logger.info("Rev: {} -> {}", fromCommitId, toCommitId);
@@ -361,13 +362,13 @@ public class GitDataStore extends AbstractDataStore {
                         processFile(dataConfig, callback, paramMap, scriptMap, defaultDataMap, configMap);
                         break;
                     case DELETE:
-                        if (StringUtil.isNotBlank(baseUrl)) {
-                            deleteDocument(paramMap, configMap);
+                        if (StringUtil.isNotBlank(baseUrl) && !deleteDocument(dataConfig, paramMap, configMap)) {
+                            deletionFailed.set(true);
                         }
                         break;
                     case RENAME:
-                        if (StringUtil.isNotBlank(baseUrl)) {
-                            deleteDocument(paramMap, configMap);
+                        if (StringUtil.isNotBlank(baseUrl) && !deleteDocument(dataConfig, paramMap, configMap)) {
+                            deletionFailed.set(true);
                         }
                         processFile(dataConfig, callback, paramMap, scriptMap, defaultDataMap, configMap);
                         break;
@@ -379,6 +380,11 @@ public class GitDataStore extends AbstractDataStore {
             if (!alive) {
                 // the files that were not reached must be read again by the next run
                 logger.info("The crawl was stopped, so {} is not updated.", PREV_COMMIT_ID);
+                return;
+            }
+            if (deletionFailed.get()) {
+                // a diff from a newer commit no longer lists the removed file, so only this one deletes its document
+                logger.warn("Some documents could not be deleted, so {} is not updated.", PREV_COMMIT_ID);
                 return;
             }
             if (dataConfig != null) {
@@ -427,18 +433,26 @@ public class GitDataStore extends AbstractDataStore {
     }
 
     /**
-     * Deletes a document from the index.
+     * Deletes a document from the index, and records a failure URL if it cannot be deleted.
      *
+     * @param dataConfig The data configuration.
      * @param paramMap The parameter map.
      * @param configMap The configuration map.
+     * @return {@code false} if the document could not be deleted
      */
-    protected void deleteDocument(final DataStoreParams paramMap, final Map<String, Object> configMap) {
+    protected boolean deleteDocument(final DataConfig dataConfig, final DataStoreParams paramMap, final Map<String, Object> configMap) {
         final DiffEntry entry = (DiffEntry) configMap.get(DIFF_ENTRY);
         try {
             final String url = getUrl(paramMap, entry.getOldPath());
             ComponentUtil.getIndexingHelper().deleteDocumentByUrl(ComponentUtil.getSearchEngineClient(), url);
+            return true;
         } catch (final Exception e) {
-            logger.warn("Failed to delete the document {}.", entry);
+            final Throwable redactedException = redactCredentialsInChain(e);
+            logger.warn("Failed to delete the document {}.", entry, redactedException);
+            final String url = redactUrl((String) configMap.get(URI)) + ":" + entry.getOldPath();
+            final FailureUrlService failureUrlService = ComponentUtil.getComponent(FailureUrlService.class);
+            failureUrlService.store(dataConfig, e.getClass().getCanonicalName(), url, redactedException);
+            return false;
         }
     }
 
