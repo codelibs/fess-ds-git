@@ -398,6 +398,11 @@ public class GitDataStore extends AbstractDataStore {
                     logger.warn("Some of the last documents were rejected and are not indexed, but {} is updated.", PREV_COMMIT_ID,
                             redactCredentialsInChain(e));
                 }
+                if (callback.getFailure(dataConfig.getConfigId()) != null) {
+                    // a later diff no longer lists these files, so only this one indexes them
+                    logger.warn("Some documents could not be sent to the search engine, so {} is not updated.", PREV_COMMIT_ID);
+                    return;
+                }
                 updateDataConfig(dataConfig, currentSourceRef, toCommitId);
             }
             if (fromCommitId == null && paramMap.asMap().get(FULL_INDEX) instanceof final AtomicBoolean fullIndex) {

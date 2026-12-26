@@ -59,7 +59,8 @@ to be updated to no longer reference them.
 The first run indexes the whole tree. Later runs index only the difference from `prev_commit_id`, which the
 plugin records after each run, and delete the documents of removed and renamed files (this needs `base_url`).
 If such a document cannot be deleted, the run records a failure URL and leaves `prev_commit_id` as it was, so the
-next run processes the same difference again.
+next run processes the same difference again. The same happens when a request to the search engine fails and leaves
+documents out of the index. A file that fails on its own does not hold `prev_commit_id` back.
 Because unchanged files are not written again, the documents of this plugin have no expiration date:
 
 - They are not removed by "Delete old documents". To remove all documents of a configuration, delete them

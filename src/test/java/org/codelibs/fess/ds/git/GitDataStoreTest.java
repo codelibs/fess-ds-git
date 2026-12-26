@@ -51,6 +51,7 @@ import org.codelibs.fess.crawler.exception.ExtractException;
 import org.codelibs.fess.crawler.extractor.Extractor;
 import org.codelibs.fess.crawler.filter.UrlFilter;
 import org.codelibs.fess.ds.callback.IndexUpdateCallback;
+import org.codelibs.fess.opensearch.client.IndexingFailureException;
 import org.codelibs.fess.entity.DataStoreParams;
 import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.helper.CrawlerStatsHelper;
@@ -779,6 +780,102 @@ public class GitDataStoreTest extends UnitDsTestCase {
         }
 
         assertEquals("prev_commit_id is not saved", List.of("commit"), calls);
+    }
+
+    // A bulk request which fails during the run is only counted by processFile, so the run has to ask for it.
+    @Test
+    public void test_storeData_indexingFailureDuringTheRunSavesNoCursor() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<String> calls = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+        params.put("uri", repo[0]);
+        final AtomicBoolean fullIndex = new AtomicBoolean();
+        params.put(GitDataStore.FULL_INDEX, fullIndex);
+
+        runWithFailingStore(params, calls, new IndexingFailureException("Failed to send documents.", new IllegalStateException("down")),
+                true);
+
+        assertEquals("prev_commit_id is not saved", List.of("store", "store", "commit"), calls);
+        assertFalse("stale documents must be kept", fullIndex.get());
+    }
+
+    // The same file would fail again in every run, so it must not hold prev_commit_id back.
+    @Test
+    public void test_storeData_failedFileDoesNotHoldCursor() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<String> calls = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+        params.put("uri", repo[0]);
+
+        runWithFailingStore(params, calls, new IllegalStateException("broken document"), false);
+
+        assertEquals(List.of("store", "store", "commit", "save"), calls);
+    }
+
+    /** Indexes two files, the first of which the callback fails to store. */
+    private void runWithFailingStore(final DataStoreParams params, final List<String> calls, final RuntimeException failure,
+            final boolean keptByCallback) {
+        ComponentUtil.register(new SystemHelper(), "systemHelper");
+        final CrawlerStatsHelper crawlerStatsHelper = new CrawlerStatsHelper();
+        crawlerStatsHelper.init();
+        ComponentUtil.register(crawlerStatsHelper, "crawlerStatsHelper");
+        registerFailureUrlRecorder(new ArrayList<>(), new ArrayList<>());
+        final DataConfig dataConfig = new DataConfig();
+        dataConfig.setId("1");
+        final IndexUpdateCallback callback = new IndexUpdateCallback() {
+            private boolean failed;
+
+            @Override
+            public void store(final DataStoreParams paramMap, final Map<String, Object> dataMap) {
+                calls.add("store");
+                if (!failed) {
+                    failed = true;
+                    throw failure;
+                }
+            }
+
+            @Override
+            public long getDocumentSize() {
+                return 0L;
+            }
+
+            @Override
+            public long getExecuteTime() {
+                return 0L;
+            }
+
+            @Override
+            public void commit() {
+                calls.add("commit");
+            }
+
+            @Override
+            public Throwable getFailure(final String configId) {
+                return keptByCallback && failed && dataConfig.getConfigId().equals(configId) ? failure : null;
+            }
+        };
+
+        new GitDataStore() {
+            @Override
+            protected UrlFilter getUrlFilter(final DataStoreParams paramMap) {
+                return new MockUrlFilter();
+            }
+
+            @Override
+            protected String getMimeType(final String filename, final DeferredFileOutputStream out) {
+                return "text/plain";
+            }
+
+            @Override
+            protected Extractor getExtractor(final String mimeType, final Map<String, Object> configMap) {
+                return (in, p) -> new ExtractData("x");
+            }
+
+            @Override
+            protected void updateDataConfig(final DataConfig config, final String sourceRef, final ObjectId toCommitId) {
+                calls.add("save");
+            }
+        }.storeData(dataConfig, callback, params, new HashMap<>(), new HashMap<>());
     }
 
     // A later diff no longer lists a removed file, so prev_commit_id may not move past a deletion that failed.
