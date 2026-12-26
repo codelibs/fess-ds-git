@@ -55,6 +55,7 @@ import org.codelibs.fess.exception.DataStoreException;
 import org.codelibs.fess.helper.CrawlerStatsHelper;
 import org.codelibs.fess.helper.CrawlingInfoHelper;
 import org.codelibs.fess.helper.SystemHelper;
+import org.codelibs.fess.opensearch.client.BulkRejectedException;
 import org.codelibs.fess.opensearch.config.exentity.DataConfig;
 import org.codelibs.fess.util.ComponentUtil;
 import org.codelibs.fess.ds.git.UnitDsTestCase;
@@ -686,7 +687,7 @@ public class GitDataStoreTest extends UnitDsTestCase {
         final DataStoreParams params = new DataStoreParams();
         params.put("uri", repo[0]);
         final AtomicBoolean fullIndex = new AtomicBoolean();
-        params.asMap().put(GitDataStore.FULL_INDEX, fullIndex);
+        params.put(GitDataStore.FULL_INDEX, fullIndex);
         final IllegalStateException failure = new IllegalStateException("bulk request failed");
 
         try {
@@ -698,6 +699,42 @@ public class GitDataStoreTest extends UnitDsTestCase {
 
         assertEquals("prev_commit_id is not saved", List.of("commit"), calls);
         assertFalse("stale documents must be kept", fullIndex.get());
+    }
+
+    // The same document would be rejected again by every run, so it must not hold prev_commit_id back.
+    @Test
+    public void test_storeData_rejectedDocumentDoesNotHoldCursor() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<String> calls = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+        params.put("uri", repo[0]);
+        final AtomicBoolean fullIndex = new AtomicBoolean();
+        params.put(GitDataStore.FULL_INDEX, fullIndex);
+
+        newCursorDataStore(calls).storeData(new DataConfig(),
+                newCommitCallback(calls, new BulkRejectedException("rejected", List.of(), false)), params, null, null);
+
+        assertEquals(List.of("commit", "save"), calls);
+        assertTrue("the whole tree was indexed", fullIndex.get());
+    }
+
+    // The search engine could not index documents which may be fine, so the next run has to send them again.
+    @Test
+    public void test_storeData_engineRejectionSavesNoCursor() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<String> calls = new ArrayList<>();
+        final DataStoreParams params = new DataStoreParams();
+        params.put("uri", repo[0]);
+        final BulkRejectedException failure = new BulkRejectedException("rejected", List.of(), true);
+
+        try {
+            newCursorDataStore(calls).storeData(new DataConfig(), newCommitCallback(calls, failure), params, null, null);
+            fail("a failed request must fail the crawl");
+        } catch (final DataStoreException e) {
+            assertEquals(failure, e.getCause());
+        }
+
+        assertEquals("prev_commit_id is not saved", List.of("commit"), calls);
     }
 
     private GitDataStore newCursorDataStore(final List<String> calls) {
