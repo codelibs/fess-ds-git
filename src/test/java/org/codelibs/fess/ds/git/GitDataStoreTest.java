@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.commons.io.output.DeferredFileOutputStream;
@@ -625,6 +626,44 @@ public class GitDataStoreTest extends UnitDsTestCase {
                 new DataStoreParams(), defaults);
 
         assertEquals("every file is indexed again", 2, defaults.size());
+    }
+
+    // A stopped crawl did not reach every file, so it must neither move prev_commit_id forward nor let Fess sweep.
+    @Test
+    public void test_store_stoppedCrawlSavesNoCursor() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final List<String> processed = new ArrayList<>();
+        final AtomicBoolean updated = new AtomicBoolean();
+        final DataStoreParams params = new DataStoreParams();
+        ComponentUtil.register(new CrawlingInfoHelper(), "crawlingInfoHelper");
+        ComponentUtil.register(new SystemHelper(), "systemHelper");
+        final DataConfig dataConfig = new DataConfig();
+        dataConfig.setHandlerParameter("uri=" + repo[0]);
+        dataConfig.setHandlerScript("url=url");
+        dataConfig.setBoost(1.0f);
+
+        new GitDataStore() {
+            @Override
+            protected UrlFilter getUrlFilter(final DataStoreParams paramMap) {
+                return new MockUrlFilter();
+            }
+
+            @Override
+            protected void processFile(final DataConfig config, final IndexUpdateCallback callback, final DataStoreParams paramMap,
+                    final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap, final Map<String, Object> configMap) {
+                processed.add(((DiffEntry) configMap.get(DIFF_ENTRY)).getNewPath());
+                stop();
+            }
+
+            @Override
+            protected void updateDataConfig(final DataConfig config, final String sourceRef, final ObjectId toCommitId) {
+                updated.set(true);
+            }
+        }.store(dataConfig, null, params);
+
+        assertEquals("no file is processed after the stop", 1, processed.size());
+        assertFalse("the last commit id is not saved", updated.get());
+        assertEquals("false", params.getAsString("delete_old_docs"));
     }
 
     private void runStore(final String handlerParameter, final DataStoreParams params, final List<Map<String, Object>> defaults) {
