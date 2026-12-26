@@ -339,6 +339,9 @@ public class GitDataStore extends AbstractDataStore {
                 diffFormatter.setRepository(repository);
                 logger.info("Rev: {} -> {}", fromCommitId, toCommitId);
                 diffFormatter.scan(fromCommitId, toCommitId).forEach(entry -> {
+                    if (!alive) {
+                        return;
+                    }
                     final String path;
                     if (entry.getChangeType() == DiffEntry.ChangeType.DELETE) {
                         path = entry.getOldPath();
@@ -371,6 +374,11 @@ public class GitDataStore extends AbstractDataStore {
                         break;
                     }
                 });
+            }
+            if (!alive) {
+                // the files that were not reached must be read again by the next run
+                logger.info("The crawl was stopped, so {} is not updated.", PREV_COMMIT_ID);
+                return;
             }
             if (dataConfig != null) {
                 updateDataConfig(dataConfig, currentSourceRef, toCommitId);
