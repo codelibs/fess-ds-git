@@ -23,6 +23,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
@@ -320,6 +321,47 @@ public class GitDataStoreTest extends UnitDsTestCase {
 
         assertTrue(urlList.contains("README.md"));
         assertTrue(urlList.contains("pom.xml"));
+    }
+
+    // JGit can still be removing its own files (e.g. gc.log.lock) while the temporary repository is deleted, which
+    // makes a walk over it throw UncheckedIOException. An unreadable directory raises the same error every time.
+    @Test
+    public void test_storeData_temporaryRepositoryCleanupDoesNotFailTheCrawl() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final DataStoreParams params = new DataStoreParams();
+        params.put("uri", repo[0]);
+        final AtomicReference<File> tempRepository = new AtomicReference<>();
+        final File outside = Files.createTempDirectory("fess-ds-git-outside-").toFile();
+        tempDirs.add(outside);
+        final File outsideFile = new File(outside, "keep.txt");
+        Files.writeString(outsideFile.toPath(), "keep");
+
+        new GitDataStore() {
+            @Override
+            protected UrlFilter getUrlFilter(final DataStoreParams paramMap) {
+                return new MockUrlFilter();
+            }
+
+            @Override
+            protected void processFile(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams paramMap,
+                    final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap, final Map<String, Object> configMap) {
+                tempRepository.set((File) configMap.get(TEMP_REPOSITORY_PATH));
+                final File unreadable = new File(tempRepository.get(), "unreadable");
+                if (!unreadable.mkdir()) {
+                    return; // set up by the first file
+                }
+                unreadable.setReadable(false);
+                // a repository may hold a symbolic link which leads out of it
+                try {
+                    Files.createSymbolicLink(tempRepository.get().toPath().resolve("link"), outside.toPath());
+                } catch (final IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        }.storeData(null, null, params, null, null);
+
+        assertFalse("the temporary repository is deleted", tempRepository.get().exists());
+        assertTrue("a link is not followed", outsideFile.exists());
     }
 
     /** Creates a local repo on branch "main" with two commits; returns [repoDir, firstCommitSha]. HEAD points at the second commit. */

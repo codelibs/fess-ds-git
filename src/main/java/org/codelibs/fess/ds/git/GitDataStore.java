@@ -28,7 +28,6 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -421,11 +420,7 @@ public class GitDataStore extends AbstractDataStore {
                 } finally {
                     final File gitRepoPath = (File) configMap.get(TEMP_REPOSITORY_PATH);
                     if (gitRepoPath != null) {
-                        try (Stream<Path> walk = Files.walk(gitRepoPath.toPath())) {
-                            walk.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
-                        } catch (final IOException e) {
-                            logger.warn("Failed to delete {}.", gitRepoPath.getAbsolutePath(), e);
-                        }
+                        deleteTemporaryRepository(gitRepoPath);
                     }
                 }
             }
@@ -785,6 +780,24 @@ public class GitDataStore extends AbstractDataStore {
             return true;
         }
         return prevSourceRef.equals(currentSourceRef);
+    }
+
+    /**
+     * Deletes the temporary clone of a crawl. JGit may still be removing its own files there, and a clone
+     * left behind must not fail a crawl which has already finished, so this only warns.
+     *
+     * @param gitRepoPath The directory of the temporary clone.
+     */
+    private void deleteTemporaryRepository(final File gitRepoPath) {
+        try {
+            org.eclipse.jgit.util.FileUtils.delete(gitRepoPath, org.eclipse.jgit.util.FileUtils.RECURSIVE
+                    | org.eclipse.jgit.util.FileUtils.SKIP_MISSING | org.eclipse.jgit.util.FileUtils.IGNORE_ERRORS);
+        } catch (final IOException e) {
+            logger.warn("Failed to delete {}.", gitRepoPath.getAbsolutePath(), e);
+        }
+        if (gitRepoPath.exists()) {
+            logger.warn("Failed to delete {}.", gitRepoPath.getAbsolutePath());
+        }
     }
 
     /**
