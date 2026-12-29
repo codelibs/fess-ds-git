@@ -41,7 +41,7 @@ site="github.com/codelibs/fess-ds-git/" + path
 title=name
 content=content
 cache=""
-digest=author.toExternalString()
+digest=author.getName()
 anchor=
 content_length=contentLength
 last_modified=timestamp
@@ -67,9 +67,14 @@ Because unchanged files are not written again, the documents of this plugin have
   in the administration screen.
 - Fess removes the documents of older runs only after a run that indexed the whole tree, for example after
   `uri` or `commit_id` changed. A failed or incremental run removes nothing but the deleted and renamed files.
+  That removal also takes documents which still have an expiration date from 15.10 or earlier, unless
+  `keep_expires_docs=true` is set.
+- Leave `delete_old_docs` unset. With `delete_old_docs=false`, the documents of files that are gone by the time of
+  a full index stay in the index.
 - A change to the permissions, labels or virtual hosts of the configuration does not reach unchanged files:
   clear `prev_commit_id` to index the whole tree again.
-- After an upgrade from 15.10 or earlier, the next run indexes the whole tree once. A configuration with
+- After an upgrade from 15.10 or earlier, the next run indexes the whole tree once. Remove the
+  `delete_old_docs=false` line recommended by those releases before that run. A configuration with
   `prev_commit_id` but without `prev_source_ref` (last run on 15.7 or earlier, or set by hand) is not
   detected: clear `prev_commit_id` once.
 

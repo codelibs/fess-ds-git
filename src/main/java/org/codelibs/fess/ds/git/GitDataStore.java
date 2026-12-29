@@ -168,6 +168,12 @@ public class GitDataStore extends AbstractDataStore {
      */
     protected static final String DELETE_OLD_DOCS = "delete_old_docs";
 
+    /**
+     * Parameter key for keeping the documents that have an expiration date out of Fess's sweep. Also handled by
+     * {@code DataIndexHelper}; after a full index it defaults to {@code false} here.
+     */
+    protected static final String KEEP_EXPIRES_DOCS = "keep_expires_docs";
+
     /** Key of the holder through which {@code storeData()} reports a completed full index to {@code store()}. */
     protected static final String FULL_INDEX = "git.full_index";
 
@@ -207,6 +213,10 @@ public class GitDataStore extends AbstractDataStore {
      * Runs the crawl and lets Fess sweep the documents of older sessions only after a run that indexed the
      * whole tree. A run that processed a diff did not touch the unchanged files, and a failed run did not
      * reach all of them, so the sweep would delete documents that still exist in the repository.
+     * <p>
+     * After a full index the sweep also takes the documents with an expiration date: this plugin writes none,
+     * so they are left over from a release that did (15.10 or earlier).
+     * </p>
      */
     @Override
     public void store(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams initParamMap) {
@@ -218,6 +228,8 @@ public class GitDataStore extends AbstractDataStore {
         } finally {
             if (!fullIndex.get()) {
                 initParamMap.put(DELETE_OLD_DOCS, Constants.FALSE);
+            } else if (!initParamMap.containsKey(KEEP_EXPIRES_DOCS)) {
+                initParamMap.put(KEEP_EXPIRES_DOCS, Constants.FALSE);
             }
         }
     }
