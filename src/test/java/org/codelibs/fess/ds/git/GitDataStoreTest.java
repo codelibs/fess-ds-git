@@ -636,6 +636,27 @@ public class GitDataStoreTest extends UnitDsTestCase {
         assertNull("the sweep setting is left alone", params.getAsString("delete_old_docs"));
     }
 
+    // Releases up to 15.10 gave the documents an expiration date, and Fess's sweep skips those unless it is told not to.
+    @Test
+    public void test_store_fullIndexSweepsExpiringDocuments() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final DataStoreParams params = new DataStoreParams();
+
+        runStore("uri=" + repo[0], params, new ArrayList<>());
+
+        assertEquals("false", params.getAsString("keep_expires_docs"));
+    }
+
+    @Test
+    public void test_store_fullIndexKeepsTheConfiguredExpiresSetting() throws Exception {
+        final String[] repo = createTwoCommitRepo();
+        final DataStoreParams params = new DataStoreParams();
+
+        runStore("uri=" + repo[0] + "\nkeep_expires_docs=true", params, new ArrayList<>());
+
+        assertEquals("true", params.getAsString("keep_expires_docs"));
+    }
+
     @Test
     public void test_store_diffRunDisablesTheSweep() throws Exception {
         final String[] repo = createTwoCommitRepo();
